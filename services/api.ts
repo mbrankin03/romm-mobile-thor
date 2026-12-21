@@ -588,14 +588,41 @@ class ApiClient {
                 }));
         };
 
+        const basicAuthHeader = "Basic " + encodeCredentials(`${credentials.username}:${credentials.password}`);
+
         try {
-            const response = await fetch(url, {
+            // Omit stored session cookies so RomM 5.5+ CSRFMiddleware allows Basic auth login
+            // even when a stale romm_session cookie remains in Android's cookie jar.
+            let response = await fetch(url, {
                 method: 'POST',
+                credentials: 'omit',
                 headers: {
                     'accept': 'application/json',
-                    "Authorization": "Basic " + encodeCredentials(`${credentials.username}:${credentials.password}`),
+                    'Authorization': basicAuthHeader,
                 }
             });
+
+            // Fallback: if a server/proxy still enforces CSRF (403), fetch a fresh romm_csrftoken
+            // from /api/heartbeat and retry with the X-CSRFToken header.
+            if (response.status === 403) {
+                const hbResponse = await fetch(`${this.baseUrl}/api/heartbeat`, {
+                    method: 'GET',
+                    credentials: 'include',
+                });
+                const setCookie = hbResponse.headers.get('set-cookie') || '';
+                const csrfMatch = setCookie.match(/romm_csrftoken=([^;]+)/);
+                if (csrfMatch && csrfMatch[1]) {
+                    response = await fetch(url, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: {
+                            'accept': 'application/json',
+                            'Authorization': basicAuthHeader,
+                            'X-CSRFToken': csrfMatch[1],
+                        }
+                    });
+                }
+            }
 
             const contentType = response.headers.get("content-type");
             if (contentType && contentType.indexOf("application/json") === -1) {
